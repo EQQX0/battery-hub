@@ -42,11 +42,10 @@ namespace TaskbarStrip
         readonly DispatcherTimer timer = new DispatcherTimer { Interval = Tick };
         List<Item> items = new List<Item>();
         HwndSource window;
-        IntPtr taskbar;
+        IntPtr taskbar, tray;
         TextWriter replies;
         MenuItem openItem, quitItem;
-        int? trayEdge;
-        bool visible, closing, light;
+        bool light;
         WinEventProc onMove;
 
         bool Start()
@@ -71,12 +70,11 @@ namespace TaskbarStrip
             // Explorer restarting destroys the taskbar and this window with it. Battery Hub starts a new one.
             window.Disposed += (s, e) => Application.Current.Shutdown();
 
-            panel.Opacity = 0; // fades in once it has a place
             panel.MouseLeftButtonUp += (s, e) => Reply("open");
             panel.ContextMenu = BuildMenu();
 
-            // Told the moment the taskbar moves, so the fade starts with it.
-            onMove = (hook, evt, moved, obj, child, thread, time) => { if (obj == 0 && moved == taskbar) Refresh(); };
+            // Told the moment the tray changes size, so the readout stays beside it.
+            onMove = (hook, evt, moved, obj, child, thread, time) => { if (obj == 0 && moved == tray) Refresh(); };
             int explorer;
             GetWindowThreadProcessId(taskbar, out explorer);
             SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, IntPtr.Zero, onMove, (uint)explorer, 0, 0);
@@ -87,7 +85,7 @@ namespace TaskbarStrip
 
         void Refresh()
         {
-            if (closing || window.IsDisposed) return;
+            if (window.IsDisposed) return;
             bool nowLight = TaskbarIsLight();
             if (nowLight != light)
             {
@@ -101,7 +99,7 @@ namespace TaskbarStrip
         void Receive(string line)
         {
             var message = new JavaScriptSerializer().Deserialize<Message>(line);
-            if (message == null || message.items == null || closing) return;
+            if (message == null || message.items == null) return;
             openItem.Header = message.open;
             quitItem.Header = message.quit;
             items = message.items;
@@ -132,20 +130,19 @@ namespace TaskbarStrip
                     string copy = line;
                     Application.Current.Dispatcher.BeginInvoke(new Action(() => Receive(copy)));
                 }
-                Application.Current.Dispatcher.BeginInvoke(new Action(Exit));
+                Application.Current.Dispatcher.BeginInvoke(new Action(Application.Current.Shutdown));
             });
             reader.IsBackground = true;
             reader.Start();
         }
 
-        // Updates the cells in place, so only what changed moves.
+        // Updates the cells in place, so only what changed is redrawn.
         void Draw(List<Item> list, bool lightTaskbar, bool animate)
         {
             foreach (string id in cells.Keys.Except(list.Select(i => i.Id)).ToList())
             {
-                Cell gone = cells[id];
+                panel.Children.Remove(cells[id]);
                 cells.Remove(id);
-                gone.Leave(animate, () => panel.Children.Remove(gone));
             }
             for (int index = 0; index < list.Count; index++)
             {
@@ -157,22 +154,17 @@ namespace TaskbarStrip
                 if (panel.Children.IndexOf(cell) != index)
                 {
                     panel.Children.Remove(cell);
-                    panel.Children.Insert(Math.Min(index, panel.Children.Count), cell);
+                    panel.Children.Insert(index, cell);
                 }
-                if (added && animate) cell.Enter();
             }
         }
 
-        // Positions are inside the taskbar, so Windows carries the window along when the taskbar moves.
+        // Positions are inside the taskbar, so Windows shows, hides and moves the readout with it.
         void Place()
         {
-            IntPtr tray = FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null);
+            tray = FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null);
             Box bar, notify, own;
             if (tray == IntPtr.Zero || !GetWindowRect(taskbar, out bar) || !GetWindowRect(tray, out notify) || !GetWindowRect(window.Handle, out own)) return;
-
-            // The right edge glides when the tray changes width.
-            int edge = trayEdge.HasValue && SystemParameters.ClientAreaAnimation ? Core.Glide(trayEdge.Value, notify.Left) : notify.Left;
-            trayEdge = edge;
 
             double scale = window.CompositionTarget.TransformToDevice.M11;
             panel.UpdateLayout();
@@ -180,23 +172,11 @@ namespace TaskbarStrip
             int height = bar.Bottom - bar.Top;
             Canvas.SetTop(panel, Math.Max(0, (height / scale - panel.ActualHeight) / 2));
 
-            Box at = Core.Place(bar, edge, width, 4);
+            Box at = Core.Place(bar, notify.Left, width, 4);
             // Above the taskbar's own content, or it would be painted over.
             bool covered = GetWindow(window.Handle, GW_HWNDPREV) != IntPtr.Zero;
             if (covered || at.Left != own.Left || at.Top != own.Top || width != own.Right - own.Left || height != own.Bottom - own.Top)
                 SetWindowPos(window.Handle, HWND_TOP, at.Left - bar.Left, at.Top - bar.Top, width, height, SWP_NOACTIVATE);
-
-            var bounds = System.Windows.Forms.Screen.FromHandle(taskbar).Bounds;
-            SetVisible(items.Count > 0 && Core.TaskbarRaised(bar, new Box(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom)));
-        }
-
-        // Comes in quickly, as the taskbar appears at once, and goes out over about the time the taskbar
-        // takes to leave.
-        void SetVisible(bool show)
-        {
-            if (show == visible) return;
-            visible = show;
-            Cell.Animate(panel, UIElement.OpacityProperty, show ? 1 : 0, show ? 160 : 320, SystemParameters.ClientAreaAnimation);
         }
 
         static bool TaskbarIsLight()
@@ -216,17 +196,6 @@ namespace TaskbarStrip
             menu.Items.Add(new Separator());
             menu.Items.Add(quitItem);
             return menu;
-        }
-
-        // Fades out before closing.
-        void Exit()
-        {
-            closing = true;
-            timer.Stop();
-            SetVisible(false);
-            var close = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
-            close.Tick += (s, e) => Application.Current.Shutdown();
-            close.Start();
         }
 
         static void Log(Exception error)
@@ -265,7 +234,7 @@ namespace TaskbarStrip
         const int WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x08000000;
         const uint SWP_NOACTIVATE = 0x10, GW_HWNDPREV = 3, EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
         static readonly IntPtr HWND_TOP = IntPtr.Zero;
-        static readonly TimeSpan Tick = TimeSpan.FromMilliseconds(30);
+        static readonly TimeSpan Tick = TimeSpan.FromMilliseconds(100);
 
         delegate void WinEventProc(IntPtr hook, uint evt, IntPtr window, int obj, int child, uint thread, uint time);
         [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, WinEventProc proc, uint process, uint thread, uint flags);
