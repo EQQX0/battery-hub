@@ -759,6 +759,31 @@ test('G3 A checks online status before accepting a receiver battery cached while
   }
 });
 
+test('a YJX receiver is not left on the F0 request after one refused write while its mouse sleeps', async () => {
+  const exchange = require('../src/main/hid/drivers/exchange');
+  const original = exchange.exchange;
+  const driverPath = require.resolve('../src/main/hid/drivers/yjx');
+  const cached = require.cache[driverPath];
+  let asleep = true;
+  exchange.exchange = async (channel, request, accept) => {
+    // One write fails as the receiver dozes; the F0 form then gets no answer, awake or asleep.
+    if (request[0] === 0xf0) throw new Error('timeout waiting for battery response');
+    if (asleep) throw new Error('Cannot write to hid device');
+    return accept([0xaa, 0x30, 0, 0, 0, 0, 0, 0, 92, 0]);
+  };
+  delete require.cache[driverPath];
+  try {
+    const yjx = require(driverPath);
+    const device = { vendorId: 0xa8a5, productId: 0x2255, product: 'USB Receiver', channels: [{ path: 'dozing', usagePage: 0xff01, usage: 0x10 }] };
+    await assert.rejects(yjx.readBattery(device), /^Error: mouse is not answering$/);
+    asleep = false;
+    assert.deepEqual(await yjx.readBattery(device), { capacity: 92, charging: false });
+  } finally {
+    exchange.exchange = original;
+    require.cache[driverPath] = cached;
+  }
+});
+
 test('Ultra-Link 8K (Keychron and SKN) asks b3 06 and reads level | charging at byte 20', () => {
   for (const vendorId of [0x3434, 0x362d]) {
     const step = entry(vendorId, 0xd028).steps[0];

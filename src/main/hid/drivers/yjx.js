@@ -72,10 +72,9 @@ function ask(channel, request) {
       f0Paths.add(channel.path);
       return reading;
     }, (f0Error) => {
-      if (!refused(f0Error)) {
-        f0Paths.add(channel.path);
-        throw f0Error;
-      }
+      // No answer proves nothing: a write can also be refused once as a mouse dozes off, so only a
+      // reading marks the collection as an F0 one.
+      if (!refused(f0Error)) throw f0Error;
       return exchange(channel, trimmed(request), parseReply);
     });
   });
