@@ -1,7 +1,6 @@
-// Battery levels on the taskbar itself, next to the tray. They are drawn by a small window in its own
-// process (src/taskbar, built by scripts/build-taskbar.js): Electron can't tell where the tray is.
-// The window gets one JSON line per update on stdin and answers clicks with "open" or "quit" on
-// stdout. Nothing is put inside Windows' own taskbar.
+// Battery levels on the taskbar itself, next to the tray. A separate small program draws them as a child
+// window of the taskbar (src/taskbar, built by scripts/build-taskbar.js). It gets one JSON line per
+// update on stdin and answers clicks with "open" or "quit" on stdout.
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');

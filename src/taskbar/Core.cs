@@ -21,17 +21,11 @@ namespace TaskbarStrip
     // Placement maths, kept apart from the window so it can be tested.
     public static class Core
     {
-        // The window stays where the taskbar is when fully shown; only its contents slide.
-        public static Box Place(Box screen, int barHeight, int trayLeft, int width, int gap)
+        // Left of the tray, at the taskbar's own height on screen, so it moves exactly when that does.
+        public static Box Place(Box taskbar, int trayLeft, int width, int gap)
         {
             int left = trayLeft - gap - width;
-            return new Box(left, screen.Bottom - barHeight, left + width, screen.Bottom);
-        }
-
-        // With an auto-hidden taskbar a maximised window covers the screen too, and it is not fullscreen.
-        public static bool IsFullscreen(Box window, Box screen, bool maximised)
-        {
-            return !maximised && window.Left <= screen.Left && window.Top <= screen.Top && window.Right >= screen.Right && window.Bottom >= screen.Bottom;
+            return new Box(left, taskbar.Top, left + width, taskbar.Bottom);
         }
 
         // One animation step towards the target: fast at first, slower as it arrives.

@@ -14,7 +14,7 @@ function build() {
   fs.mkdirSync(path.dirname(out), { recursive: true });
   const wpf = ['PresentationFramework', 'PresentationCore', 'WindowsBase'].map((n) => `/r:${path.join(FX, 'WPF', `${n}.dll`)}`);
   const sources = ['Core.cs', 'Cell.cs', 'Strip.cs'].map((f) => path.join(ROOT, 'src', 'taskbar', f));
-  execFileSync(CSC, ['/nologo', '/warnaserror', '/target:winexe', `/out:${out}`, ...wpf,
+  execFileSync(CSC, ['/nologo', '/warnaserror', '/target:winexe', `/out:${out}`, `/win32manifest:${path.join(ROOT, 'src', 'taskbar', 'app.manifest')}`, ...wpf,
     '/r:System.Xaml.dll', '/r:System.Web.Extensions.dll', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll',
     ...sources], { stdio: 'inherit' });
 }

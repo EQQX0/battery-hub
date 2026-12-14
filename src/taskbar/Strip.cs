@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -10,17 +11,20 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using Microsoft.Win32;
-using Path = System.Windows.Shapes.Path;
 using Files = System.IO.Path;
 
-// Draws Battery Hub's levels beside the tray. It is a window of its own laid over the taskbar; it only
-// reads where the tray is. Battery Hub starts it and feeds it (src/main/taskbar.js).
+// Without this, WPF behaves as it did in .NET 4.0, which cannot make a child window transparent.
+[assembly: TargetFramework(".NETFramework,Version=v4.8")]
+
+// Draws Battery Hub's levels on the taskbar, left of the tray, as a child window of the taskbar. Windows
+// then moves it, hides it and covers it together with the taskbar. It relies on how the taskbar is
+// built (Shell_TrayWnd and TrayNotifyWnd), which a Windows update can change.
+// Battery Hub starts it and feeds it (src/main/taskbar.js).
 namespace TaskbarStrip
 {
-    class Strip : Window
+    class Strip
     {
         // Outlines on a 16x16 grid.
         internal static readonly Dictionary<string, string> Icons = new Dictionary<string, string>
@@ -37,63 +41,60 @@ namespace TaskbarStrip
         readonly Dictionary<string, Cell> cells = new Dictionary<string, Cell>();
         readonly DispatcherTimer timer = new DispatcherTimer { Interval = Tick };
         List<Item> items = new List<Item>();
+        HwndSource window;
+        IntPtr taskbar;
         TextWriter replies;
         MenuItem openItem, quitItem;
         int? trayEdge;
         bool visible, closing, light;
-        readonly TranslateTransform slide = new TranslateTransform { Y = SlideDistance };
-        WinEventProc onForeground;
+        WinEventProc onMove;
 
-        Strip()
+        bool Start()
         {
-            Title = "Battery Hub taskbar levels";
-            WindowStyle = WindowStyle.None;
-            ResizeMode = ResizeMode.NoResize;
-            AllowsTransparency = true;
-            Background = Brushes.Transparent;
-            ShowInTaskbar = false;
-            ShowActivated = false;
-            Topmost = true;
-            SizeToContent = SizeToContent.Width;
-            Height = SlideDistance;
-            Left = Top = -10000; // placed by the first update
-            panel.VerticalAlignment = VerticalAlignment.Center;
-            Content = new Grid { Children = { panel } };
-            MouseLeftButtonUp += (s, e) => Reply("open");
-            ContextMenu = BuildMenu();
-            panel.Opacity = 0; // slides in once it has a place
-            panel.RenderTransform = slide;
-            SourceInitialized += (s, e) =>
+            taskbar = FindWindow("Shell_TrayWnd", null);
+            if (taskbar == IntPtr.Zero) return false;
+
+            var settings = new HwndSourceParameters("Battery Hub taskbar levels")
             {
-                IntPtr handle = new WindowInteropHelper(this).Handle;
-                SetWindowLong(handle, GWL_EXSTYLE, GetWindowLong(handle, GWL_EXSTYLE) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
-                Attach(handle);
-                // React to a window switch at once, without waiting for the next tick.
-                onForeground = (hook, evt, window, obj, child, thread, time) => Refresh();
-                SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, onForeground, 0, 0, 0);
+                ParentWindow = taskbar,
+                WindowStyle = WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+                ExtendedWindowStyle = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                UsesPerPixelTransparency = true,
+                Width = 1,
+                Height = 1
             };
+            window = new HwndSource(settings);
+            // A canvas lets the panel take its natural width, whatever size the window is at the moment.
+            var root = new Canvas();
+            root.Children.Add(panel);
+            window.RootVisual = root;
+            // Explorer restarting destroys the taskbar and this window with it. Battery Hub starts a new one.
+            window.Disposed += (s, e) => Application.Current.Shutdown();
+
+            panel.Opacity = 0; // fades in once it has a place
+            panel.MouseLeftButtonUp += (s, e) => Reply("open");
+            panel.ContextMenu = BuildMenu();
+
+            // Told the moment the taskbar moves, so the fade starts with it.
+            onMove = (hook, evt, moved, obj, child, thread, time) => { if (obj == 0 && moved == taskbar) Refresh(); };
+            int explorer;
+            GetWindowThreadProcessId(taskbar, out explorer);
+            SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, IntPtr.Zero, onMove, (uint)explorer, 0, 0);
             timer.Tick += (s, e) => Refresh();
             timer.Start();
+            return true;
         }
 
         void Refresh()
         {
-            if (closing) return;
+            if (closing || window.IsDisposed) return;
             bool nowLight = TaskbarIsLight();
             if (nowLight != light)
             {
                 light = nowLight;
                 Draw(items, light, false);
             }
-            PlaceOnTaskbar();
-        }
-
-        // An owned window is always above its owner. Without this, the taskbar covers the readout
-        // while Start or Search is open. Explorer restarting closes it, and Battery Hub starts a new one.
-        static void Attach(IntPtr handle)
-        {
-            IntPtr taskbar = FindWindow("Shell_TrayWnd", null);
-            if (taskbar != IntPtr.Zero) SetWindowLongPtr(handle, GWLP_HWNDPARENT, taskbar);
+            Place();
         }
 
         // One line from Battery Hub: the devices to show and the menu's words.
@@ -129,16 +130,16 @@ namespace TaskbarStrip
                 for (string line = input.ReadLine(); line != null; line = input.ReadLine())
                 {
                     string copy = line;
-                    Dispatcher.BeginInvoke(new Action(() => Receive(copy)));
+                    Application.Current.Dispatcher.BeginInvoke(new Action(() => Receive(copy)));
                 }
-                Dispatcher.BeginInvoke(new Action(Exit));
+                Application.Current.Dispatcher.BeginInvoke(new Action(Exit));
             });
             reader.IsBackground = true;
             reader.Start();
         }
 
         // Updates the cells in place, so only what changed moves.
-        void Draw(List<Item> list, bool light, bool animate)
+        void Draw(List<Item> list, bool lightTaskbar, bool animate)
         {
             foreach (string id in cells.Keys.Except(list.Select(i => i.Id)).ToList())
             {
@@ -152,7 +153,7 @@ namespace TaskbarStrip
                 Cell cell;
                 bool added = !cells.TryGetValue(item.Id, out cell);
                 if (added) cells[item.Id] = cell = new Cell();
-                cell.Show(item, light, animate && !added);
+                cell.Show(item, lightTaskbar, animate && !added);
                 if (panel.Children.IndexOf(cell) != index)
                 {
                     panel.Children.Remove(cell);
@@ -162,68 +163,40 @@ namespace TaskbarStrip
             }
         }
 
-        // The readout is its own window laid over the taskbar. It only reads where the tray is.
-        void PlaceOnTaskbar()
+        // Positions are inside the taskbar, so Windows carries the window along when the taskbar moves.
+        void Place()
         {
-            IntPtr taskbar = FindWindow("Shell_TrayWnd", null);
             IntPtr tray = FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null);
-            Box bar, notify, own, front;
-            IntPtr handle = new WindowInteropHelper(this).Handle;
-            if (taskbar == IntPtr.Zero || tray == IntPtr.Zero || !GetWindowRect(taskbar, out bar) || !GetWindowRect(tray, out notify) || !GetWindowRect(handle, out own))
-            {
-                SetVisible(false); // Explorer is restarting
-                return;
-            }
-            var bounds = System.Windows.Forms.Screen.FromHandle(taskbar).Bounds;
-            var screen = new Box(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom);
-            IntPtr foreground = GetForegroundWindow();
-            bool fullscreen = foreground != IntPtr.Zero && foreground != GetShellWindow() && ClassOf(foreground) != "WorkerW"
-                && GetWindowRect(foreground, out front) && Core.IsFullscreen(front, screen, IsMaximised(foreground));
-            bool show = items.Count > 0 && !fullscreen && Core.TaskbarRaised(bar, screen);
-
-            // The window is as tall as the taskbar, so the contents can slide off the screen edge.
-            int barHeight = bar.Bottom - bar.Top;
-            var target = PresentationSource.FromVisual(this);
-            if (target != null)
-            {
-                double height = barHeight / target.CompositionTarget.TransformToDevice.M22;
-                if (Math.Abs(Height - height) > 0.5) Height = height;
-            }
+            Box bar, notify, own;
+            if (tray == IntPtr.Zero || !GetWindowRect(taskbar, out bar) || !GetWindowRect(tray, out notify) || !GetWindowRect(window.Handle, out own)) return;
 
             // The right edge glides when the tray changes width.
             int edge = trayEdge.HasValue && SystemParameters.ClientAreaAnimation ? Core.Glide(trayEdge.Value, notify.Left) : notify.Left;
             trayEdge = edge;
-            Box at = Core.Place(screen, barHeight, edge, own.Right - own.Left, 4);
-            if (at.Left != own.Left || at.Top != own.Top) SetWindowPos(handle, IntPtr.Zero, at.Left, at.Top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
-            // Only raise it when the taskbar has got above it, so it doesn't fight menus and tooltips.
-            if (show && !IsAbove(handle, taskbar)) SetWindowPos(handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
-            SetVisible(show);
+
+            double scale = window.CompositionTarget.TransformToDevice.M11;
+            panel.UpdateLayout();
+            int width = Math.Max(1, (int)Math.Ceiling(panel.ActualWidth * scale));
+            int height = bar.Bottom - bar.Top;
+            Canvas.SetTop(panel, Math.Max(0, (height / scale - panel.ActualHeight) / 2));
+
+            Box at = Core.Place(bar, edge, width, 4);
+            // Above the taskbar's own content, or it would be painted over.
+            bool covered = GetWindow(window.Handle, GW_HWNDPREV) != IntPtr.Zero;
+            if (covered || at.Left != own.Left || at.Top != own.Top || width != own.Right - own.Left || height != own.Bottom - own.Top)
+                SetWindowPos(window.Handle, HWND_TOP, at.Left - bar.Left, at.Top - bar.Top, width, height, SWP_NOACTIVATE);
+
+            var bounds = System.Windows.Forms.Screen.FromHandle(taskbar).Bounds;
+            SetVisible(items.Count > 0 && Core.TaskbarRaised(bar, new Box(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom)));
         }
 
-        // Slides with the timing of the taskbar's own animation. The render thread draws it, so it is
-        // smooth whatever the timer is doing.
+        // Comes in quickly, as the taskbar appears at once, and goes out over about the time the taskbar
+        // takes to leave.
         void SetVisible(bool show)
         {
             if (show == visible) return;
             visible = show;
-            if (!SystemParameters.ClientAreaAnimation)
-            {
-                Cell.Animate(panel, OpacityProperty, show ? 1 : 0, 0, false);
-                Cell.Animate(slide, TranslateTransform.YProperty, show ? 0 : SlideDistance, 0, false);
-                return;
-            }
-            var time = TimeSpan.FromMilliseconds(show ? 250 : 380);
-            var move = new DoubleAnimation(show ? 0 : Height, time) { EasingFunction = new CubicEase { EasingMode = show ? EasingMode.EaseOut : EasingMode.EaseInOut } };
-            var fade = new DoubleAnimation(show ? 1 : 0, time) { EasingFunction = new QuadraticEase { EasingMode = show ? EasingMode.EaseOut : EasingMode.EaseIn } };
-            slide.BeginAnimation(TranslateTransform.YProperty, move);
-            panel.BeginAnimation(OpacityProperty, fade);
-        }
-
-        static bool IsAbove(IntPtr window, IntPtr other)
-        {
-            for (IntPtr below = GetWindow(window, GW_HWNDNEXT); below != IntPtr.Zero; below = GetWindow(below, GW_HWNDNEXT))
-                if (below == other) return true;
-            return false;
+            Cell.Animate(panel, UIElement.OpacityProperty, show ? 1 : 0, show ? 160 : 320, SystemParameters.ClientAreaAnimation);
         }
 
         static bool TaskbarIsLight()
@@ -245,13 +218,13 @@ namespace TaskbarStrip
             return menu;
         }
 
-        // Slides out before closing.
+        // Fades out before closing.
         void Exit()
         {
             closing = true;
             timer.Stop();
             SetVisible(false);
-            var close = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+            var close = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
             close.Tick += (s, e) => Application.Current.Shutdown();
             close.Start();
         }
@@ -263,58 +236,44 @@ namespace TaskbarStrip
         }
 
         [STAThread]
-        static void Main()
+        static int Main()
         {
-            SetProcessDPIAware();
-            var strip = new Strip { light = TaskbarIsLight() };
-            strip.replies = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
-            var app = new Application();
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             // Log and carry on: a readout that vanishes is worse than one missed update.
             app.DispatcherUnhandledException += (s, e) =>
             {
                 Log(e.Exception);
                 e.Handled = true;
             };
+            var strip = new Strip { light = TaskbarIsLight() };
+            strip.replies = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
+            try
+            {
+                if (!strip.Start()) return 1;
+            }
+            catch (System.ComponentModel.Win32Exception error)
+            {
+                Log(error);
+                return 1;
+            }
             strip.Listen();
-            app.Run(strip);
+            app.Run();
+            return 0;
         }
 
-        const int GWL_STYLE = -16, WS_CAPTION = 0xC00000;
-        const int GWL_EXSTYLE = -20, WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x08000000;
-        const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10;
-        const uint GW_HWNDNEXT = 2, EVENT_SYSTEM_FOREGROUND = 3;
-        const double SlideDistance = 48; // the taskbar height before the real one is read
-        const int GWLP_HWNDPARENT = -8;
-        static readonly TimeSpan Tick = TimeSpan.FromMilliseconds(15);
-        static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
-
-        // A fullscreen app drops its title bar; a maximised window keeps it.
-        static bool IsMaximised(IntPtr window)
-        {
-            return IsZoomed(window) && (GetWindowLong(window, GWL_STYLE) & WS_CAPTION) == WS_CAPTION;
-        }
-
-        static string ClassOf(IntPtr window)
-        {
-            var name = new System.Text.StringBuilder(64);
-            GetClassName(window, name, name.Capacity);
-            return name.ToString();
-        }
+        const int WS_CHILD = 0x40000000, WS_VISIBLE = 0x10000000, WS_CLIPSIBLINGS = 0x04000000;
+        const int WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x08000000;
+        const uint SWP_NOACTIVATE = 0x10, GW_HWNDPREV = 3, EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
+        static readonly IntPtr HWND_TOP = IntPtr.Zero;
+        static readonly TimeSpan Tick = TimeSpan.FromMilliseconds(30);
 
         delegate void WinEventProc(IntPtr hook, uint evt, IntPtr window, int obj, int child, uint thread, uint time);
         [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, WinEventProc proc, uint process, uint thread, uint flags);
         [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window, uint command);
-        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] static extern IntPtr SetWindowLongPtr(IntPtr window, int index, IntPtr value);
-        [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out int process);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string className, string title);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string title);
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int size);
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Box box);
-        [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr window);
-        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-        [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
         [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
-        [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window, int index);
-        [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr window, int index, int value);
     }
 }
