@@ -14,6 +14,8 @@ namespace TaskbarStrip
         static readonly DependencyProperty LevelProperty = DependencyProperty.Register("Level", typeof(double), typeof(Cell),
             new PropertyMetadata(0.0, (d, e) => ((Cell)d).text.Text = Math.Round((double)e.NewValue) + "%"));
 
+        const double OpenWidth = 90; // wider than any cell, for the grow and shrink animation
+
         readonly Path icon = new Path
         {
             StrokeThickness = 1.3, Width = 16, Height = 16, VerticalAlignment = VerticalAlignment.Center,
@@ -29,7 +31,10 @@ namespace TaskbarStrip
             Data = Geometry.Parse(Strip.Bolt), Margin = new Thickness(2, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center
         };
         readonly SolidColorBrush hover = new SolidColorBrush(Colors.Transparent);
+        readonly TranslateTransform slide = new TranslateTransform();
         bool light, charging;
+
+        public const double Travel = 12; // how far things slide on the way in and out
 
         public Cell()
         {
@@ -42,7 +47,9 @@ namespace TaskbarStrip
             Padding = new Thickness(7, 6, 7, 6);
             CornerRadius = new CornerRadius(4);
             Background = hover;
-            ToolTipService.SetInitialShowDelay(this, 100); // WPF waits a full second otherwise
+            ToolTipService.SetInitialShowDelay(this, 400); // WPF waits a full second otherwise
+            ClipToBounds = true;
+            RenderTransform = slide;
             MouseEnter += (s, e) => Highlight(true);
             MouseLeave += (s, e) => Highlight(false);
         }
@@ -63,6 +70,32 @@ namespace TaskbarStrip
             charging = item.Charging;
             var pulse = new DoubleAnimation(1, 0.35, TimeSpan.FromMilliseconds(900)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever };
             bolt.BeginAnimation(OpacityProperty, charging && SystemParameters.ClientAreaAnimation ? pulse : null);
+        }
+
+        public void Enter()
+        {
+            MaxWidth = 0;
+            Opacity = 0;
+            Animate(this, MaxWidthProperty, OpenWidth, 260, true);
+            Animate(this, OpacityProperty, 1, 260, true);
+            slide.Y = Travel;
+            Animate(slide, TranslateTransform.YProperty, 0, 260, true);
+        }
+
+        public void Leave(bool animate, Action done)
+        {
+            if (!animate)
+            {
+                done();
+                return;
+            }
+            Animate(this, OpacityProperty, 0, 160, true);
+            Animate(slide, TranslateTransform.YProperty, Travel, 200, true);
+            var shrink = new DoubleAnimation(ActualWidth, 0, TimeSpan.FromMilliseconds(200)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut } };
+            var padding = new ThicknessAnimation(new Thickness(0, 6, 0, 6), TimeSpan.FromMilliseconds(200));
+            shrink.Completed += (s, e) => done();
+            BeginAnimation(PaddingProperty, padding);
+            BeginAnimation(MaxWidthProperty, shrink);
         }
 
         void Highlight(bool on)

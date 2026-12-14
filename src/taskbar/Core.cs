@@ -27,5 +27,22 @@ namespace TaskbarStrip
             int left = trayLeft - gap - width;
             return new Box(left, taskbar.Top, left + width, taskbar.Bottom);
         }
+
+        // One animation step towards the target: fast at first, slower as it arrives.
+        public static int Glide(int current, int target)
+        {
+            int left = target - current;
+            if (Math.Abs(left) <= 1) return target;
+            int step = (int)Math.Round(left * 0.35);
+            return current + (step == 0 ? Math.Sign(left) : step);
+        }
+
+        // Windows moves an auto-hiding taskbar's rectangle to its shown place at once, then slides the
+        // picture in; on the way out the rectangle leaves step by step. So anything but fully on screen
+        // means it is hidden or leaving.
+        public static bool TaskbarRaised(Box taskbar, Box screen)
+        {
+            return taskbar.Bottom <= screen.Bottom + 1;
+        }
     }
 }
