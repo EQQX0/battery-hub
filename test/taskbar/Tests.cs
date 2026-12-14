@@ -31,6 +31,10 @@ static class Tests
         Eq("glide lands", 200, Core.Glide(199, 200));
         Eq("glide never stalls", 101, Core.Glide(100, 102));
 
+        Eq("tooltip is name over status", "Infiniarc mouse\nCharging, 85%", Core.TipText("Infiniarc mouse: Charging, 85%"));
+        Eq("colon in the name stays", "G: Pro\n50%", Core.TipText("G: Pro: 50%"));
+        Eq("no status, one line", "Headset", Core.TipText("Headset"));
+
         Console.WriteLine(failed == 0 ? "All tests passed" : failed + " failed");
         return failed == 0 ? 0 : 1;
     }

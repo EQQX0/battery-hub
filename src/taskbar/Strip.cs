@@ -196,6 +196,7 @@ namespace TaskbarStrip
         {
             if (show == visible) return;
             visible = show;
+            if (!show) foreach (Cell cell in cells.Values) cell.HideTip();
             Cell.Animate(panel, UIElement.OpacityProperty, show ? 1 : 0, show ? 160 : 320, SystemParameters.ClientAreaAnimation);
         }
 

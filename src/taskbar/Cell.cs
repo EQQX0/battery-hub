@@ -32,6 +32,7 @@ namespace TaskbarStrip
         };
         readonly SolidColorBrush hover = new SolidColorBrush(Colors.Transparent);
         readonly TranslateTransform slide = new TranslateTransform();
+        readonly Tip tip;
         bool light, charging;
 
         public const double Travel = 12; // how far things slide on the way in and out
@@ -47,7 +48,7 @@ namespace TaskbarStrip
             Padding = new Thickness(7, 6, 7, 6);
             CornerRadius = new CornerRadius(4);
             Background = hover;
-            ToolTipService.SetInitialShowDelay(this, 400); // WPF waits a full second otherwise
+            tip = new Tip(this);
             ClipToBounds = true;
             RenderTransform = slide;
             MouseEnter += (s, e) => Highlight(true);
@@ -62,7 +63,7 @@ namespace TaskbarStrip
                 : (light ? Color.FromRgb(0x1A, 0x1A, 0x1A) : Colors.White));
             icon.Data = Geometry.Parse(Strip.Icons[item.Kind]);
             icon.Stroke = text.Foreground = bolt.Fill = brush;
-            ToolTip = item.Title;
+            tip.Set(item.Title, light);
             Animate(this, LevelProperty, item.Percent, 500, animate);
 
             bolt.Visibility = item.Charging ? Visibility.Visible : Visibility.Collapsed;
@@ -70,6 +71,11 @@ namespace TaskbarStrip
             charging = item.Charging;
             var pulse = new DoubleAnimation(1, 0.35, TimeSpan.FromMilliseconds(900)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever };
             bolt.BeginAnimation(OpacityProperty, charging && SystemParameters.ClientAreaAnimation ? pulse : null);
+        }
+
+        public void HideTip()
+        {
+            tip.Hide();
         }
 
         public void Enter()
@@ -84,6 +90,7 @@ namespace TaskbarStrip
 
         public void Leave(bool animate, Action done)
         {
+            tip.Hide();
             if (!animate)
             {
                 done();

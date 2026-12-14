@@ -28,6 +28,13 @@ namespace TaskbarStrip
             return new Box(left, taskbar.Top, left + width, taskbar.Bottom);
         }
 
+        // "Name: status" on two lines, as tray tooltips have it.
+        public static string TipText(string title)
+        {
+            int at = title.LastIndexOf(": ", StringComparison.Ordinal);
+            return at < 0 ? title : title.Substring(0, at) + "\n" + title.Substring(at + 2);
+        }
+
         // One animation step towards the target: fast at first, slower as it arrives.
         public static int Glide(int current, int target)
         {
